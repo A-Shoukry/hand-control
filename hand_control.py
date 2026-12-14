@@ -1,5 +1,5 @@
 """
-Hand Control for Mac (Intel and Apple Silicon)
+Hand Control - for Mac (Intel and Apple Silicon), Windows and Linux
 Control videos, music and slides with hand gestures in front of your webcam.
 
   Open palm        -> Space        (play / pause, one press per gesture)
@@ -11,13 +11,15 @@ Control videos, music and slides with hand gestures in front of your webcam.
 In the camera window: P = pause, Q or Esc = quit.
 Run:  python3 hand_control.py            (add --dry-run to test without pressing keys)
 
-Everything runs on your Mac. The only internet use is a one-time ~8 MB
+Everything runs on your computer. The only internet use is a one-time ~8 MB
 download of Google's MediaPipe hand model on first run.
 """
 import argparse
 import ctypes
 import ctypes.util
 import math
+import platform
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -33,6 +35,7 @@ MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 MODEL_PATH = APP_DIR / "hand_landmarker.task"
 LOG_PATH = APP_DIR / "log.txt"
+SYSTEM = platform.system()   # "Darwin" (Mac), "Windows" or "Linux"
 
 # Tuning
 HOLD_S = 0.5             # hold a gesture this long before it fires
@@ -152,6 +155,8 @@ class Trigger:
 
 def accessibility_ok():
     """True if macOS lets this app press keys (Accessibility permission)."""
+    if SYSTEM != "Darwin":
+        return True
     try:
         lib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("ApplicationServices"))
         lib.AXIsProcessTrusted.restype = ctypes.c_bool
@@ -165,17 +170,43 @@ def make_presser(dry_run):
         return lambda action: None
     from pynput.keyboard import Controller, Key
     kb = Controller()
-    keys = {"RIGHT ARROW": Key.right, "LEFT ARROW": Key.left, "PLAY/PAUSE (SPACE)": Key.space}
+    keys = {"RIGHT ARROW": Key.right, "LEFT ARROW": Key.left, "PLAY/PAUSE (SPACE)": Key.space,
+            "VOLUME UP": Key.media_volume_up, "VOLUME DOWN": Key.media_volume_down}
+    has_pactl = SYSTEM == "Linux" and shutil.which("pactl")
+
+    def tap(key):
+        kb.press(key)
+        kb.release(key)
 
     def press(action):
         if action in ("VOLUME UP", "VOLUME DOWN"):
             sign = "+" if action == "VOLUME UP" else "-"
-            subprocess.Popen(["osascript", "-e",
-                              f"set volume output volume ((output volume of (get volume settings)) {sign} {VOLUME_STEP})"])
+            if SYSTEM == "Darwin":
+                subprocess.Popen(["osascript", "-e",
+                                  f"set volume output volume ((output volume of (get volume settings)) {sign} {VOLUME_STEP})"])
+            elif has_pactl:
+                subprocess.Popen(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{VOLUME_STEP}%"])
+            else:  # Windows: each media key press = 2%
+                for _ in range(max(1, VOLUME_STEP // 2)):
+                    tap(keys[action])
         else:
-            kb.press(keys[action])
-            kb.release(keys[action])
+            tap(keys[action])
     return press
+
+
+def open_camera(index):
+    if SYSTEM == "Windows":
+        cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)  # starts much faster than the default
+        if cap.isOpened():
+            return cap
+    return cv2.VideoCapture(index)
+
+
+CAMERA_HELP = {
+    "Darwin": "allow camera access for Terminal in System Settings > Privacy & Security > Camera.",
+    "Windows": "turn on Settings > Privacy & security > Camera > 'Let desktop apps access your camera'.",
+    "Linux": "check the webcam is connected and your user is in the 'video' group.",
+}
 
 
 def ensure_model():
@@ -188,7 +219,7 @@ def ensure_model():
 
 
 def main():
-    p = argparse.ArgumentParser(description="Hand gestures -> play/pause, volume, arrows (Mac)")
+    p = argparse.ArgumentParser(description="Hand gestures -> play/pause, volume, arrows")
     p.add_argument("--camera", type=int, default=0, help="camera number (default 0)")
     p.add_argument("--dry-run", action="store_true", help="show gestures, press no keys")
     args = p.parse_args()
@@ -204,10 +235,10 @@ def main():
         base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
         running_mode=vision.RunningMode.VIDEO, num_hands=1))
 
-    cap = cv2.VideoCapture(args.camera)
+    cap = open_camera(args.camera)
     if not cap.isOpened():
-        raise SystemExit("Could not open the camera. Close Zoom/FaceTime/Meet and allow camera "
-                         "access for Terminal in System Settings > Privacy & Security > Camera.")
+        raise SystemExit("Could not open the camera. Close Zoom/Teams/Meet and "
+                         + CAMERA_HELP.get(SYSTEM, ""))
 
     press = make_presser(args.dry_run)
     trigger, paused = Trigger(), False
