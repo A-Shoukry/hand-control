@@ -45,6 +45,7 @@ RELEASE_S = 0.3          # gesture must be gone this long to reset
 CONE_DEG = 40            # how far from straight up/down/left/right still counts
 CURLED_BELOW = 130       # finger joint angle (deg) below this = curled
 STRAIGHT_ABOVE = 150     # finger joint angle (deg) above this = straight
+PALM_STRAIGHT_ABOVE = 140  # looser "straight" just for the open palm
 VOLUME_STEP = 6          # percent per step
 
 WRIST = 0
@@ -86,11 +87,20 @@ def finger_bend(world, f):
                angle(world[pip], world[dip], world[tip]))
 
 
+def finger_open(world, f, bend):
+    """Finger counts as open if it's fairly straight OR its tip is clearly
+    farther from the wrist than its middle joint."""
+    mcp, pip, dip, tip = FINGERS[f]
+    far = np.linalg.norm(world[tip] - world[WRIST]) > 1.25 * np.linalg.norm(world[pip] - world[WRIST])
+    return bend > PALM_STRAIGHT_ABOVE or (bend > CURLED_BELOW and far)
+
+
 def classify(px, world):
     bends = {f: finger_bend(world, f) for f in FINGERS}
 
-    # Open palm: at least 3 of the 4 fingers straight
-    if sum(b > STRAIGHT_ABOVE for b in bends.values()) >= 3:
+    # Open palm: at least 3 of the 4 fingers open (loose check, the hand is
+    # often tilted so joint angles alone under-read straight fingers)
+    if sum(finger_open(world, f, bends[f]) for f in FINGERS) >= 3:
         return "OPEN_PALM"
 
     others_curled = all(bends[f] < CURLED_BELOW for f in ("middle", "ring", "pinky"))
